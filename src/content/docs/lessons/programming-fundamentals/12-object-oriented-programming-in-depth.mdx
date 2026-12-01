@@ -1,0 +1,666 @@
+---
+title: "12. Object-Oriented Programming in Depth"
+description: "Go beyond the basics of classes: encapsulation, special methods, abstraction, polymorphism, composition and dataclasses."
+difficulty: intermediate
+readingTime: 18
+tags: [python, oop, classes, dataclasses]
+sidebar:
+  order: 12
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Lesson 10 showed you how to write a class, create objects and use inheritance. This mini lesson goes deeper into **object-oriented programming** (OOP): the ideas behind classes, and the Python tools that let you build programs that stay easy to change as they grow.
+
+## The four ideas at a glance
+
+| Idea | In plain words | Main Python tools |
+| ---- | -------------- | ----------------- |
+| Encapsulation | An object guards its own data and rules | `_name` convention, `@property` |
+| Abstraction | Show what something does, hide how it does it | abstract base classes, clear method names |
+| Inheritance | A specialised class reuses a more general one | `class Child(Parent)`, `super()` |
+| Polymorphism | Different objects respond to the same call in their own way | method overriding, duck typing |
+
+The rest of this lesson takes each idea in turn, then shows two tools that make classes shorter and safer: composition and dataclasses.
+
+## Class attributes, instance attributes and class-level methods
+
+Data can belong to **one object** (an instance attribute) or to the **class as a whole** (a class attribute). Methods come in three kinds:
+
+- A normal method receives the object as `self`.
+- A `@classmethod` receives the class as `cls`. It is often used as an alternative constructor.
+- A `@staticmethod` receives neither. It is an ordinary function that lives in the class because it belongs with it.
+
+```python title="employee.py"
+class Employee:
+    company = "Northern Tech"   # class attribute: shared by every Employee
+    count = 0
+
+    def __init__(self, name, salary):
+        self.name = name        # instance attributes: one set per object
+        self.salary = salary
+        Employee.count += 1
+
+    @classmethod
+    def from_string(cls, text):
+        name, salary = text.split(",")
+        return cls(name.strip(), float(salary))
+
+    @staticmethod
+    def is_valid_salary(amount):
+        return amount > 0
+
+
+ava = Employee("Ava", 52000)
+ben = Employee.from_string("Ben, 48000")
+print(Employee.count, ava.company, ben.salary)
+print(Employee.is_valid_salary(-5))
+
+ava.company = "Other Inc"       # creates an instance attribute that shadows the class one
+print(ava.company, ben.company, Employee.company)
+```
+
+```text
+2 Northern Tech 48000.0
+False
+Other Inc Northern Tech Northern Tech
+```
+
+Using `cls(...)` instead of `Employee(...)` inside `from_string` means a subclass calling `from_string` gets an object of the **subclass**.
+
+<Aside type="caution" title="Assigning through an object creates a new attribute">
+Writing `ava.company = "Other Inc"` does not change the shared value. It gives `ava` its own `company` that hides the class one. To change the shared value, assign through the class: `Employee.company = "Other Inc"`.
+</Aside>
+
+## Encapsulation: protecting an object's rules
+
+The goal of encapsulation is that **an object can never be put into an invalid state** by code outside it. Python does not enforce privacy. Instead it relies on a naming convention and on properties.
+
+- `name`: public, safe to use anywhere.
+- `_name`: internal. Other programmers should leave it alone.
+- A `@property` lets you run code when an attribute is read or assigned, while callers still write plain `obj.attribute`.
+
+```python title="temperature.py"
+class Temperature:
+    def __init__(self, celsius):
+        self.celsius = celsius          # goes through the setter below
+
+    @property
+    def celsius(self):
+        return self._celsius
+
+    @celsius.setter
+    def celsius(self, value):
+        if value < -273.15:
+            raise ValueError("below absolute zero")
+        self._celsius = value
+
+    @property
+    def fahrenheit(self):               # computed, read-only
+        return self._celsius * 9 / 5 + 32
+
+
+t = Temperature(25)
+print(t.fahrenheit)
+t.celsius = 30
+print(t.fahrenheit)
+try:
+    t.celsius = -300
+except ValueError as error:
+    print("Error:", error)
+try:
+    t.fahrenheit = 100
+except AttributeError as error:
+    print("Error:", error)
+```
+
+```text
+77.0
+86.0
+Error: below absolute zero
+Error: property 'fahrenheit' of 'Temperature' object has no setter
+```
+
+Notice that `__init__` assigns to `self.celsius`, not `self._celsius`, so the validation also runs when the object is first created.
+
+A name that starts with **two** underscores (`self.__code`) triggers *name mangling*: Python renames it to `_ClassName__code` so subclasses do not clash with it by accident.
+
+```python
+class Secret:
+    def __init__(self):
+        self.__code = 1234
+
+s = Secret()
+print(hasattr(s, "__code"))
+print(s._Secret__code)
+```
+
+```text
+False
+1234
+```
+
+<Aside type="note" title="Mangling is not security">
+Anyone can still reach the value through the mangled name. Use a single underscore plus properties for normal encapsulation, and keep double underscores for the rare case of avoiding name clashes in a class meant to be subclassed.
+</Aside>
+
+## Special (dunder) methods
+
+Methods with double underscores on both sides ("dunder" methods) let your objects work with Python's built-in syntax. You never call them directly; Python calls them for you.
+
+| You write | Python calls |
+| --------- | ------------ |
+| `print(obj)`, `str(obj)` | `obj.__str__()` |
+| `repr(obj)`, a value shown in the console | `obj.__repr__()` |
+| `a == b` | `a.__eq__(b)` |
+| `a < b` | `a.__lt__(b)` |
+| `a + b` | `a.__add__(b)` |
+| `len(obj)` | `obj.__len__()` |
+| `for x in obj` | `obj.__iter__()` |
+| `obj[i]` | `obj.__getitem__(i)` |
+| `x in obj` | `obj.__contains__(x)` |
+
+```python title="money.py"
+from functools import total_ordering
+
+@total_ordering                      # fills in <=, >, >= from __eq__ and __lt__
+class Money:
+    def __init__(self, cents):
+        self.cents = cents
+
+    def __repr__(self):              # for programmers: unambiguous
+        return f"Money({self.cents})"
+
+    def __str__(self):               # for users: friendly
+        return f"${self.cents / 100:.2f}"
+
+    def __eq__(self, other):
+        if not isinstance(other, Money):
+            return NotImplemented
+        return self.cents == other.cents
+
+    def __lt__(self, other):
+        if not isinstance(other, Money):
+            return NotImplemented
+        return self.cents < other.cents
+
+    def __add__(self, other):
+        if not isinstance(other, Money):
+            return NotImplemented
+        return Money(self.cents + other.cents)
+
+    def __hash__(self):              # needed because we defined __eq__
+        return hash(self.cents)
+
+
+price = Money(250)
+print(price)
+print(repr(price))
+print(Money(100) + Money(250))
+print(Money(100) < Money(250), Money(100) >= Money(250))
+print(Money(100) == 100)
+print(sorted([Money(500), Money(100), Money(250)]))
+print(len({Money(100), Money(100), Money(200)}))
+```
+
+```text
+$2.50
+Money(250)
+$3.50
+True False
+False
+[Money(100), Money(250), Money(500)]
+2
+```
+
+Three details are worth remembering:
+
+- Returning `NotImplemented` (not raising an error) tells Python "I do not know how to compare with that type", so it can try the other side or report a clean `TypeError`.
+- If you define `__eq__` without `__hash__`, Python makes your objects unhashable, so they cannot go in a set or be dictionary keys.
+- Because `Money` defines `__lt__`, `sorted()` works with no extra code.
+
+Objects can also behave like collections:
+
+```python title="playlist.py"
+class Playlist:
+    def __init__(self, *songs):
+        self._songs = list(songs)
+
+    def __len__(self):
+        return len(self._songs)
+
+    def __iter__(self):
+        return iter(self._songs)
+
+    def __getitem__(self, index):
+        return self._songs[index]
+
+    def __contains__(self, song):
+        return song in self._songs
+
+
+mix = Playlist("Aurora", "Glass", "Harbor")
+print(len(mix), mix[1], "Harbor" in mix)
+print([song.upper() for song in mix])
+print(mix[-1])
+```
+
+```text
+3 Glass True
+['AURORA', 'GLASS', 'HARBOR']
+Harbor
+```
+
+## Polymorphism and duck typing
+
+In lesson 10 polymorphism came from a shared parent class. Python is more relaxed than that: the calling code only needs the object to **have the method**. This is called *duck typing* ("if it quacks like a duck...").
+
+```python
+class Dog:
+    def speak(self):
+        return "Woof"
+
+class Robot:
+    def speak(self):
+        return "Beep"
+
+def announce(thing):
+    return thing.speak()          # no inheritance needed: it just needs a speak() method
+
+for thing in [Dog(), Robot()]:
+    print(announce(thing))
+
+try:
+    announce(42)
+except AttributeError as error:
+    print("Error:", error)
+```
+
+```text
+Woof
+Beep
+Error: 'int' object has no attribute 'speak'
+```
+
+Duck typing keeps code flexible, but the mistake only shows up when the line runs. When you want the mistake caught earlier and the requirement written down, use an abstract base class.
+
+## Abstraction with abstract base classes
+
+An **abstract base class** (ABC) defines a contract: "every subclass must provide these methods". You cannot create an object from the abstract class itself, and Python refuses to create a subclass that skipped a required method.
+
+```python title="shapes.py"
+from abc import ABC, abstractmethod
+import math
+
+class Shape(ABC):
+    @abstractmethod
+    def area(self):
+        """Every shape must say how to compute its area."""
+
+    def describe(self):                       # shared behaviour built on the contract
+        return f"{type(self).__name__} with area {self.area():.2f}"
+
+
+class Circle(Shape):
+    def __init__(self, radius):
+        self.radius = radius
+
+    def area(self):
+        return math.pi * self.radius ** 2
+
+
+class Square(Shape):
+    def __init__(self, side):
+        self.side = side
+
+    def area(self):
+        return self.side ** 2
+
+
+class Unfinished(Shape):
+    pass                                      # forgot to write area()
+
+
+for shape in [Circle(1), Square(3)]:
+    print(shape.describe())
+
+try:
+    Shape()
+except TypeError as error:
+    print("Error:", error)
+
+try:
+    Unfinished()
+except TypeError as error:
+    print("Error:", error)
+```
+
+```text
+Circle with area 3.14
+Square with area 9.00
+Error: Can't instantiate abstract class Shape without an implementation for abstract method 'area'
+Error: Can't instantiate abstract class Unfinished without an implementation for abstract method 'area'
+```
+
+The exact error wording can differ slightly between Python versions, but the behaviour is the same. `describe()` is written once in the abstract class and works for every shape, because it only relies on the `area()` contract.
+
+## Inheritance in more detail
+
+### super() and the method resolution order
+
+With a single parent, `super()` simply means "my parent". When a class has several parents, Python builds a single ordered list of classes to search, called the **method resolution order** (MRO), and `super()` means "the next class in that list".
+
+```python
+class A:
+    def hello(self):
+        return ["A"]
+
+class B(A):
+    def hello(self):
+        return ["B"] + super().hello()
+
+class C(A):
+    def hello(self):
+        return ["C"] + super().hello()
+
+class D(B, C):
+    def hello(self):
+        return ["D"] + super().hello()
+
+
+print(D().hello())
+print([cls.__name__ for cls in D.__mro__])
+print(isinstance(D(), A), issubclass(D, C))
+```
+
+```text
+['D', 'B', 'C', 'A']
+['D', 'B', 'C', 'A', 'object']
+True True
+```
+
+Notice that `B` calls `super().hello()` and ends up in `C`, not `A`: `super()` follows the MRO of the *object*, not just the parent written in the class line. You do not need to design diamonds, but you do need to know that `ClassName.__mro__` shows the answer when inheritance behaves strangely.
+
+### Mixins
+
+A **mixin** is a small class that adds one capability and is not meant to stand alone. It is the most common safe use of multiple inheritance.
+
+```python
+import json
+
+class JsonMixin:
+    def to_json(self):
+        return json.dumps(self.__dict__)
+
+class Product:
+    def __init__(self, name, price):
+        self.name = name
+        self.price = price
+
+class ExportableProduct(JsonMixin, Product):
+    pass
+
+print(ExportableProduct("Chain", 32.0).to_json())
+```
+
+```text
+{"name": "Chain", "price": 32.0}
+```
+
+## Composition: building objects from other objects
+
+Inheritance says **is-a**. Composition says **has-a**: an object keeps other objects in its attributes and hands work to them. Many designers prefer composition because it is easier to change: you swap a part instead of rewriting a family tree.
+
+```python
+class Engine:
+    def start(self):
+        return "engine running"
+
+class ElectricMotor:
+    def start(self):
+        return "motor humming"
+
+class Car:
+    def __init__(self, engine):
+        self.engine = engine              # a Car HAS an engine
+
+    def start(self):
+        return f"car: {self.engine.start()}"
+
+print(Car(Engine()).start())
+print(Car(ElectricMotor()).start())
+```
+
+```text
+car: engine running
+car: motor humming
+```
+
+The `Car` class never changed when we gave it a different kind of engine, and `Engine` and `ElectricMotor` share nothing except the method name (duck typing again).
+
+<Aside type="tip" title="A quick rule">
+Ask "is a `Car` a kind of `Engine`?" No, so do not inherit. Ask "does a `Car` have an `Engine`?" Yes, so keep one as an attribute. When in doubt, prefer composition.
+</Aside>
+
+## Dataclasses: classes that mostly hold data
+
+Many classes exist only to hold a few values. The `@dataclass` decorator writes `__init__`, `__repr__` and `__eq__` for you from a list of annotated fields.
+
+```python title="dataclasses_demo.py"
+from dataclasses import dataclass, field
+
+@dataclass
+class Point:
+    x: float
+    y: float
+
+    def distance_to(self, other):
+        return ((self.x - other.x) ** 2 + (self.y - other.y) ** 2) ** 0.5
+
+
+p, q = Point(0, 0), Point(3, 4)
+print(p)
+print(p.distance_to(q))
+print(p == Point(0, 0))
+
+
+@dataclass(frozen=True, order=True)       # frozen: read-only, order: adds <, >, <=, >=
+class Version:
+    major: int
+    minor: int = 0                         # a default value
+
+
+print(Version(1, 2) < Version(1, 10))
+try:
+    Version(1).major = 2
+except Exception as error:
+    print(type(error).__name__)
+
+
+@dataclass
+class Playlist:
+    name: str
+    songs: list = field(default_factory=list)     # a fresh list for every object
+
+
+a, b = Playlist("A"), Playlist("B")
+a.songs.append("x")
+print(a.songs, b.songs)
+```
+
+```text
+Point(x=0, y=0)
+5.0
+True
+True
+FrozenInstanceError
+['x'] []
+```
+
+The annotations (`float`, `int`) are hints for you and your tools; Python does not enforce them. For a list or dictionary default, always use `field(default_factory=...)` so each object gets its own copy.
+
+## Putting it together
+
+A small payroll program that uses an abstract base class, dataclasses and polymorphism together:
+
+```python title="payroll.py"
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+@dataclass
+class Employee(ABC):
+    name: str
+
+    @abstractmethod
+    def monthly_pay(self) -> float:
+        ...
+
+
+@dataclass
+class Salaried(Employee):
+    annual: float
+
+    def monthly_pay(self) -> float:
+        return round(self.annual / 12, 2)
+
+
+@dataclass
+class Hourly(Employee):
+    rate: float
+    hours: float
+
+    def monthly_pay(self) -> float:
+        return round(self.rate * self.hours, 2)
+
+
+staff = [Salaried("Ava", 60000), Hourly("Ben", 20, 80)]
+for person in staff:
+    print(f"{person.name}: ${person.monthly_pay():,.2f}")
+print(f"Total: ${sum(p.monthly_pay() for p in staff):,.2f}")
+print(staff[1])
+```
+
+```text
+Ava: $5,000.00
+Ben: $1,600.00
+Total: $6,600.00
+Hourly(name='Ben', rate=20, hours=80)
+```
+
+The loop does not care which kind of employee it holds (polymorphism). The abstract class guarantees every employee can answer `monthly_pay()` (abstraction). Adding a `Contractor` class later changes no existing code.
+
+## Common mistakes
+
+- **Mutable default arguments.** `def __init__(self, items=[])` shares one list between every object. Use `items=None` and create the list inside, or a dataclass with `default_factory`.
+- **Mutable class attributes.** `tags = []` written directly in the class body is shared by all instances. Create the list in `__init__`.
+- **Forgetting `self`.** Every normal method needs `self` as its first parameter, and attributes need `self.` in front.
+- **Defining `__eq__` without `__hash__`.** The objects become unhashable.
+- **Overusing inheritance.** If a subclass has to switch off or ignore half of what it inherits, the relationship is probably has-a.
+- **Forgetting `super().__init__()`.** The parent's setup does not run on its own when a child defines its own `__init__`.
+
+## Check yourself
+
+1. Write a `Stock` class with a class attribute `tax_rate = 0.05`, a `name`, and a `price` property that refuses negative values. Add a `from_string("Chain: 32")` class method and a `price_with_tax()` method.
+2. Write a `Version` class (without a dataclass) with `major` and `minor`, a `__repr__`, `__eq__` and `__lt__`, then sort a list of versions.
+3. Create an abstract `Notifier` with an abstract `send(message)` method, plus `EmailNotifier` and `SmsNotifier` (SMS keeps only the first 10 characters). Show that `Notifier()` cannot be created.
+4. Write an `Order` dataclass with a `customer` and an `items` list of `(name, price)` tuples, plus a `total()` method.
+
+<details>
+<summary>Solutions</summary>
+
+```python
+# 1
+class Stock:
+    tax_rate = 0.05
+
+    def __init__(self, name, price):
+        self.name = name
+        self._price = price
+
+    @property
+    def price(self):
+        return self._price
+
+    @price.setter
+    def price(self, value):
+        if value < 0:
+            raise ValueError("price cannot be negative")
+        self._price = value
+
+    @classmethod
+    def from_string(cls, text):
+        name, price = text.split(":")
+        return cls(name.strip(), float(price))
+
+    def price_with_tax(self):
+        return round(self._price * (1 + self.tax_rate), 2)
+
+
+s = Stock.from_string("Chain: 32")
+print(s.price_with_tax())        # 33.6
+try:
+    s.price = -1
+except ValueError as error:
+    print(error)                 # price cannot be negative
+
+# 2
+class Version:
+    def __init__(self, major, minor=0):
+        self.major, self.minor = major, minor
+
+    def __repr__(self):
+        return f"Version({self.major}, {self.minor})"
+
+    def __eq__(self, other):
+        if not isinstance(other, Version):
+            return NotImplemented
+        return (self.major, self.minor) == (other.major, other.minor)
+
+    def __lt__(self, other):
+        if not isinstance(other, Version):
+            return NotImplemented
+        return (self.major, self.minor) < (other.major, other.minor)
+
+print(sorted([Version(1, 10), Version(1, 2), Version(0, 9)]))
+# [Version(0, 9), Version(1, 2), Version(1, 10)]
+
+# 3
+from abc import ABC, abstractmethod
+
+class Notifier(ABC):
+    @abstractmethod
+    def send(self, message): ...
+
+class EmailNotifier(Notifier):
+    def send(self, message):
+        return f"email: {message}"
+
+class SmsNotifier(Notifier):
+    def send(self, message):
+        return f"sms: {message[:10]}"
+
+for notifier in [EmailNotifier(), SmsNotifier()]:
+    print(notifier.send("Your order has shipped"))
+try:
+    Notifier()
+except TypeError:
+    print("cannot instantiate")
+
+# 4
+from dataclasses import dataclass, field
+
+@dataclass
+class Order:
+    customer: str
+    items: list = field(default_factory=list)
+
+    def total(self):
+        return sum(price for _, price in self.items)
+
+order = Order("Mia")
+order.items.append(("chain", 32.0))
+order.items.append(("tyre", 45.5))
+print(order.total())             # 77.5
+```
+
+</details>
