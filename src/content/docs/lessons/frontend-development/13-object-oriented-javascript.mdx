@@ -1,0 +1,624 @@
+---
+title: "13. Object-Oriented JavaScript"
+description: "Build objects with classes: private fields, getters, static members, inheritance, prototypes and composition."
+difficulty: intermediate
+readingTime: 18
+tags: [javascript, oop, classes, prototypes]
+sidebar:
+  order: 13
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Lesson 4 showed objects that group data and methods. **Object-oriented programming** (OOP) takes that further: you write a blueprint (a **class**), create many objects from it, and let each object protect its own data. Modern frontend code uses this idea everywhere, and the web components in lessons 10 and 11 are built on `class ... extends HTMLElement`.
+
+The examples here run in Node or in a browser. You can save a snippet as `demo.js` and run it with `node demo.js`.
+
+## The four ideas at a glance
+
+| Idea | In plain words | Main JavaScript tools |
+| ---- | -------------- | --------------------- |
+| Encapsulation | An object guards its own data and rules | `#private` fields, getters and setters |
+| Abstraction | Show what something does, hide how it does it | a small public method list |
+| Inheritance | A specialised class reuses a more general one | `extends`, `super` |
+| Polymorphism | Different objects respond to the same call in their own way | method overriding, duck typing |
+
+## Factory functions versus classes
+
+Before classes, the simple way to make many similar objects was a **factory function**: a function that builds and returns an object. A class does the same job with extra language support.
+
+```js
+// A factory function returns plain objects
+function createCounter(start = 0) {
+  return {
+    count: start,
+    increment() {
+      this.count++;
+    },
+  };
+}
+
+// A class is a blueprint with the same idea, plus extra language support
+class Counter {
+  constructor(start = 0) {
+    this.count = start;
+  }
+
+  increment() {
+    this.count++;
+  }
+}
+
+const a = createCounter(5);
+const b = new Counter(5);
+a.increment();
+b.increment();
+console.log(a.count, b.count);
+console.log(typeof Counter, b instanceof Counter, a instanceof Counter);
+```
+
+```text
+6 6
+function true false
+```
+
+Three things to notice:
+
+- `new Counter(5)` creates a fresh object, runs `constructor`, and returns the object.
+- `b instanceof Counter` is `true`, but the factory object has no link to a class, so `a instanceof Counter` is `false`.
+- `typeof Counter` is `"function"`. A class is a special kind of function, and the next sections explain why.
+
+## Fields, methods and this
+
+Inside a method, `this` means "the object the method was called on". That rule has a famous catch: if you pull a method out of its object, `this` is lost.
+
+```js
+class Counter {
+  count = 0;                    // a class field: every new object gets its own copy
+
+  increment() {
+    this.count++;
+  }
+
+  incrementArrow = () => {      // an arrow function stored in a field
+    this.count++;
+  };
+}
+
+const counter = new Counter();
+
+const loose = counter.increment;      // detached from the object
+try {
+  loose();
+} catch (error) {
+  console.log(error.name + ": " + error.message);
+}
+
+const bound = counter.incrementArrow; // the arrow field remembers its object
+bound();
+bound();
+console.log(counter.count);
+
+const alsoBound = counter.increment.bind(counter);
+alsoBound();
+console.log(counter.count);
+```
+
+```text
+TypeError: Cannot read properties of undefined (reading 'count')
+2
+3
+```
+
+This matters in the browser, because passing a method as an event handler detaches it from the object:
+
+```js
+button.addEventListener('click', counter.increment);              // BUG: this is not the counter
+button.addEventListener('click', () => counter.increment());      // works
+button.addEventListener('click', counter.incrementArrow);         // works
+```
+
+<Aside type="tip" title="Three ways to keep this">
+Wrap the call in an arrow function where you register it, store an arrow function in a class field, or call `.bind(object)` on the method. The first is the most common choice.
+</Aside>
+
+## Encapsulation: private fields and accessors
+
+A field whose name starts with `#` is **truly private**: only code written inside the class body can read or write it. This is stronger than a naming convention, because the language enforces it.
+
+```js
+class BankAccount {
+  #balance = 0;                       // private field: only code inside the class can see it
+
+  constructor(owner, opening = 0) {
+    this.owner = owner;
+    this.deposit(opening);
+  }
+
+  get balance() {                     // read-only property
+    return this.#balance;
+  }
+
+  deposit(amount) {
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new RangeError("Deposit must be a non-negative number");
+    }
+    this.#balance += amount;
+    return this;                      // lets calls be chained
+  }
+
+  withdraw(amount) {
+    if (amount > this.#balance) {
+      throw new RangeError("Insufficient funds");
+    }
+    this.#balance -= amount;
+    return this;
+  }
+}
+
+const account = new BankAccount("Mia", 100);
+account.deposit(50).withdraw(30);
+console.log(account.balance);
+
+try {
+  account.balance = 5;                // there is a getter but no setter
+} catch (error) {
+  console.log(error.name);
+}
+
+try {
+  account.withdraw(1000);
+} catch (error) {
+  console.log(error.name + ": " + error.message);
+}
+
+console.log(JSON.stringify(account));
+console.log(Object.keys(account));
+```
+
+```text
+120
+TypeError
+RangeError: Insufficient funds
+{"owner":"Mia"}
+[ 'owner' ]
+```
+
+- A **getter** (`get balance()`) is read like a property, `account.balance`, but runs code. With no matching `set`, assigning to it throws a `TypeError` in modules and in strict mode (class bodies are always strict), and is silently ignored in old non-strict scripts.
+- Writing `account.#balance` outside the class is a **syntax error**, not just `undefined`.
+- Private fields are not properties, so `JSON.stringify` and `Object.keys` do not see them.
+- Returning `this` from a method allows chaining such as `account.deposit(50).withdraw(30)`.
+
+<Aside type="note" title="Compared with a leading underscore">
+Many older codebases write `_balance` to mean "please do not touch this". That is only a request. Anyone can still read and change `_balance`. Use `#balance` when the data must really be protected.
+</Aside>
+
+## Static members
+
+A `static` member belongs to the class itself, not to its objects. It is useful for counters, helper functions and alternative constructors.
+
+```js
+class Ticket {
+  static #nextId = 1;                 // private static field
+  static issued = 0;
+
+  static create(seat) {               // a static factory method
+    Ticket.issued++;
+    return new Ticket(Ticket.#nextId++, seat);
+  }
+
+  constructor(id, seat) {
+    this.id = id;
+    this.seat = seat;
+  }
+}
+
+const t1 = Ticket.create("A1");
+const t2 = Ticket.create("A2");
+console.log(t1.id, t2.id, Ticket.issued);
+console.log(typeof t1.create, typeof Ticket.create);
+```
+
+```text
+1 2 2
+undefined function
+```
+
+The objects do not have the static method (`t1.create` is `undefined`); you call it on the class.
+
+## Inheritance with extends and super
+
+`extends` makes a new class that starts with everything from a parent class. `super(...)` calls the parent's constructor, and `super.method()` calls the parent's version of a method that the child has overridden.
+
+```js
+class Account {
+  #balance = 0;
+
+  constructor(owner) {
+    this.owner = owner;
+  }
+
+  deposit(amount) {
+    if (amount <= 0) throw new RangeError("Deposit must be positive");
+    this.#balance += amount;
+    return this;
+  }
+
+  get balance() {
+    return this.#balance;
+  }
+
+  toString() {
+    return `${this.owner}: $${this.#balance.toFixed(2)}`;
+  }
+}
+
+class SavingsAccount extends Account {
+  constructor(owner, rate) {
+    super(owner);                      // must run before `this` is used
+    this.rate = rate;
+  }
+
+  addInterest() {
+    return this.deposit(this.balance * this.rate);
+  }
+
+  toString() {                         // override and extend
+    return `${super.toString()} (savings, ${this.rate * 100}%)`;
+  }
+}
+
+const savings = new SavingsAccount("Mia", 0.02);
+savings.deposit(1000).addInterest();
+console.log(String(savings));
+console.log(savings instanceof SavingsAccount, savings instanceof Account);
+console.log(savings.balance);
+```
+
+```text
+Mia: $1020.00 (savings, 2%)
+true true
+1020
+```
+
+Rules to remember:
+
+- In a child constructor, call `super(...)` **before** touching `this`. Otherwise JavaScript throws a `ReferenceError`.
+- A child cannot read its parent's `#private` fields. `SavingsAccount` uses the public `balance` getter and `deposit` method instead, which is exactly what encapsulation is for.
+- If a child class has no constructor, JavaScript supplies one that passes all arguments to the parent.
+- `instanceof` is `true` for the class and every ancestor.
+
+## What a class really is: prototypes
+
+JavaScript has no separate "class" machinery underneath. A class is a cleaner way of writing a **prototype chain**. Every object has a hidden link to another object, its prototype. When you read `object.something`, JavaScript looks on the object first, then on its prototype, then on that object's prototype, and so on.
+
+```js
+class Animal {
+  speak() { return "..."; }
+}
+class Dog extends Animal {
+  speak() { return "Woof"; }
+}
+
+const rex = new Dog();
+console.log(typeof Dog);
+console.log(Object.getPrototypeOf(rex) === Dog.prototype);
+console.log(Object.getPrototypeOf(Dog.prototype) === Animal.prototype);
+console.log(Object.hasOwn(rex, "speak"), "speak" in rex);
+console.log(Object.getOwnPropertyNames(Dog.prototype));
+
+// The same idea written without class syntax
+function Cat(name) { this.name = name; }
+Cat.prototype.speak = function () { return `${this.name} meows`; };
+console.log(new Cat("Luna").speak());
+```
+
+```text
+function
+true
+true
+false true
+[ 'constructor', 'speak' ]
+Luna meows
+```
+
+Read the output like this:
+
+- `rex` links to `Dog.prototype`, which links to `Animal.prototype`: that chain is what inheritance is.
+- `speak` is **not** stored on `rex` itself (`false`) but is reachable through the chain (`true`). All dogs share one copy of the method, which saves memory.
+- Older code builds the same thing by hand with a constructor function and `Cat.prototype`. You will meet this style in older tutorials and libraries.
+
+<Aside type="note" title="Why it matters">
+You rarely touch prototypes directly, but they explain `instanceof`, why methods are shared between objects, and why a method pulled off an object loses its `this`.
+</Aside>
+
+## Polymorphism and duck typing
+
+JavaScript checks what an object **can do** when the line runs, not what class it came from. Any object with an `area()` method works in the code below, with no shared parent.
+
+```js
+class Circle {
+  constructor(r) { this.r = r; }
+  area() { return Math.PI * this.r ** 2; }
+}
+class Rectangle {
+  constructor(w, h) { this.w = w; this.h = h; }
+  area() { return this.w * this.h; }
+}
+// No shared parent class: anything with area() works.
+const shapes = [new Circle(1), new Rectangle(2, 3)];
+const total = shapes.reduce((sum, shape) => sum + shape.area(), 0);
+console.log(total.toFixed(2));
+
+try {
+  [{}].forEach((shape) => shape.area());
+} catch (error) {
+  console.log(error.name);
+}
+```
+
+```text
+9.14
+TypeError
+```
+
+The flexibility has a cost: a wrong object fails only when the code reaches it. That is one reason people choose TypeScript for large projects.
+
+## Composition and mixins
+
+Inheritance means **is-a**. Composition means **has-a**: an object keeps other objects in private fields and hands work to them. This is often easier to change than a deep inheritance tree.
+
+```js
+class GasEngine {
+  start() { return "vroom"; }
+}
+class ElectricMotor {
+  start() { return "hummm"; }
+}
+
+class Car {
+  #engine;
+  constructor(engine) {
+    this.#engine = engine;            // a Car HAS an engine
+  }
+  start() {
+    return `car goes ${this.#engine.start()}`;
+  }
+}
+
+console.log(new Car(new GasEngine()).start());
+console.log(new Car(new ElectricMotor()).start());
+
+// Adding behaviour with a function that returns a subclass (a "mixin")
+const withLogging = (Base) =>
+  class extends Base {
+    start() {
+      console.log("starting...");
+      return super.start();
+    }
+  };
+
+class LoggedGasEngine extends withLogging(GasEngine) {}
+console.log(new LoggedGasEngine().start());
+```
+
+```text
+car goes vroom
+car goes hummm
+starting...
+vroom
+```
+
+JavaScript allows only **one** parent class. A mixin function that takes a base class and returns a new subclass is the usual way to add extra abilities when a single `extends` is not enough.
+
+## OOP on a web page
+
+A good frontend use of a class is to let one object **own** one part of the page: it holds the state, finds its elements, and handles its events, and nothing outside needs to know how.
+
+```html title="index.html"
+<button id="add">Add one</button>
+<p id="total"></p>
+<script type="module" src="/main.js"></script>
+```
+
+```js title="main.js"
+class ClickCounter {
+  #count = 0;
+  #output;
+
+  constructor(button, output) {
+    this.#output = output;
+    button.addEventListener('click', () => this.#increment());   // arrow keeps `this`
+    this.#render();
+  }
+
+  #increment() {                      // a private method
+    this.#count++;
+    this.#render();
+  }
+
+  #render() {
+    this.#output.textContent = `Clicked ${this.#count} times`;
+  }
+}
+
+new ClickCounter(
+  document.querySelector('#add'),
+  document.querySelector('#total'),
+);
+```
+
+This example needs a page, so it is meant to run in the Vite project from lesson 1. You can create several counters on one page and each keeps its own count.
+
+Here is a second pattern that needs no page: a small store that tells subscribers when its data changes (the *observer* pattern).
+
+```js
+class Store {
+  #items = [];
+  #listeners = new Set();
+
+  subscribe(listener) {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);   // call this to unsubscribe
+  }
+
+  add(item) {
+    this.#items = [...this.#items, item];            // replace, don't mutate
+    this.#listeners.forEach((listener) => listener(this.#items));
+  }
+
+  get items() {
+    return [...this.#items];                         // hand out a copy
+  }
+}
+
+const store = new Store();
+const stop = store.subscribe((items) => console.log("count:", items.length));
+store.add("a");
+store.add("b");
+stop();
+store.add("c");
+console.log(store.items);
+```
+
+```text
+count: 1
+count: 2
+[ 'a', 'b', 'c' ]
+```
+
+The `Store` class keeps its list private and gives out copies, so no outside code can change the data without going through `add`. Your page code, a component, or a test can all subscribe without knowing how the store works inside.
+
+## Common mistakes
+
+- **Forgetting `new`.** Calling `Counter()` instead of `new Counter()` throws a `TypeError` because class constructors cannot be called as plain functions.
+- **Losing `this`.** Passing `obj.method` as a callback detaches it. Wrap it in an arrow function or use an arrow field.
+- **Using a class before it is declared.** Class declarations are not usable before the line that defines them. Calling `new Late()` above `class Late {}` throws a `ReferenceError`.
+- **Expecting `JSON.stringify` to include everything.** It skips private fields and getters that live on the prototype.
+- **Reading a parent's private field in a child.** Private fields belong to the class that declared them. Expose a public method or getter instead.
+- **Deep inheritance trees.** If a child has to ignore half of what it inherits, switch to composition.
+
+The serialization point is easy to check:
+
+```js
+class User {
+  #password = "secret";
+  constructor(name) { this.name = name; }
+  get label() { return `User ${this.name}`; }
+}
+
+const u = new User("Ada");
+console.log(JSON.stringify(u));
+console.log(u.label);
+console.log(Object.keys(u));
+```
+
+```text
+{"name":"Ada"}
+User Ada
+[ 'name' ]
+```
+
+The password stays inside the object, which is usually what you want, but it also means you must write a `toJSON()` method yourself if you need to control exactly what gets saved.
+
+## Check yourself
+
+1. Write a `Rectangle` class with private `#width` and `#height`, a read-only `area` getter and a `toString()` that returns `3 x 4`.
+2. Create `Shape` with a `name` and an `area()` method that returns `0`. Make `Circle` and `Square` subclasses that call `super(...)` and override `area()`. Print the area of each shape in a list.
+3. Write a `Stack` class with a private array, `push` (chainable), `pop` (throw a `RangeError` when empty), `peek` and a `size` getter.
+
+<details>
+<summary>Answers</summary>
+
+```js
+// 1
+class Rectangle {
+  #width;
+  #height;
+
+  constructor(width, height) {
+    this.#width = width;
+    this.#height = height;
+  }
+
+  get area() {
+    return this.#width * this.#height;
+  }
+
+  toString() {
+    return `${this.#width} x ${this.#height}`;
+  }
+}
+
+const r = new Rectangle(3, 4);
+console.log(String(r), r.area);       // 3 x 4 12
+
+// 2
+class Shape {
+  constructor(name) {
+    this.name = name;
+  }
+  area() {
+    return 0;
+  }
+}
+
+class Circle extends Shape {
+  constructor(radius) {
+    super('circle');
+    this.radius = radius;
+  }
+  area() {
+    return Math.PI * this.radius ** 2;
+  }
+}
+
+class Square extends Shape {
+  constructor(side) {
+    super('square');
+    this.side = side;
+  }
+  area() {
+    return this.side ** 2;
+  }
+}
+
+for (const shape of [new Circle(1), new Square(3)]) {
+  console.log(`${shape.name}: ${shape.area().toFixed(2)}`);
+}
+// circle: 3.14
+// square: 9.00
+
+// 3
+class Stack {
+  #items = [];
+
+  push(item) {
+    this.#items.push(item);
+    return this;
+  }
+
+  pop() {
+    if (this.#items.length === 0) throw new RangeError('Stack is empty');
+    return this.#items.pop();
+  }
+
+  peek() {
+    return this.#items.at(-1);
+  }
+
+  get size() {
+    return this.#items.length;
+  }
+}
+
+const s = new Stack().push(1).push(2).push(3);
+console.log(s.pop(), s.peek(), s.size);   // 3 2 2
+try {
+  new Stack().pop();
+} catch (error) {
+  console.log(error.message);               // Stack is empty
+}
+```
+
+</details>
